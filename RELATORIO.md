@@ -18,7 +18,7 @@ Para a implementação do TAD Dicionário (`dict.c`), adotamos uma abordagem em 
 
 2. **Redução ao Balde (Método da Divisão):** O índice físico do balde é obtido calculando o resto da divisão inteira pelo número atual de baldes:
 
-   $$\text{índice} = \text{hash\_djb2}(\text{chave}) \pmod m$$
+   $$\text{índice} = \text{hash}_{\text{djb2}}(\text{chave}) \pmod m$$
 
    Embora o método da divisão com capacidades que são potências de 2 possa ser vulnerável a padrões de bits inferiores em funções fracas, as constantes $5381$ e $33$ do djb2 introduzem dispersão suficiente para manter as colisões baixas mesmo durante as sucessivas duplicações da tabela.
 
