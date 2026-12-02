@@ -1,4 +1,3 @@
-```markdown
 # Relatório do Trabalho Final: O Cofre em `safe.json`
 **Disciplina:** IMD0029 — Estruturas de Dados Básicas I (2026.2)  
 **Docente:** Prof. Alexandre Varella  
