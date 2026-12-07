@@ -132,7 +132,9 @@ Mesmo sem conhecer a senha mestra, qualquer pessoa que abra o arquivo `safe.json
 1. **Todos os nomes das chaves:** As chaves (ex.: `"github"`, `"banco"`) ficam armazenadas em texto claro como propriedades do JSON, pois também atuam como dado associado (AD) na verificação AEAD.
 2. **Quais entradas são protegidas e a quantidade de registros:** O campo `"safe": true/false` expõe quais segredos estão cifrados e quantas contas existem no cofre.
 3. **O tamanho exato de cada valor protegido:** O algoritmo XChaCha20 é uma cifra de fluxo (*stream cipher*) que não aplica preenchimento (*padding*), gerando um texto cifrado com exatamente o mesmo número de bytes do texto original, somado à tag Poly1305 de 16 bytes. Como o campo `"valor"` é gravado em hexadecimal (2 caracteres por byte), o comprimento exato do segredo original pode ser calculado diretamente por:
+
    $$\text{tamanho}_{\text{claro}} = \frac{\text{strlen}(\text{valor}_{\text{hex}})}{2} - 16$$
+   
 4. **Parâmetros públicos da cifra:** O `sal` (32 caracteres hex = 16 bytes) e o `nonce` (48 caracteres hex = 24 bytes) ficam visíveis.
 
 **O que mudaria na arquitetura para esconder essas informações:**
