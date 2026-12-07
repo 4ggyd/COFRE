@@ -76,7 +76,7 @@ static int ler_string_json(Parser *p, char **out) {
                 free(buf);
                 return -1;
             }
-        } else if ((unsigned char)c < 0x20 || (unsigned char)c >= 0x7f) {
+        } else if ((unsigned char)c < 0x20) {
             free(buf);
             return -1;
         }
@@ -326,8 +326,16 @@ static void imprimir_escapado(FILE *f, const char *s) {
     for (const char *p = s; *p != '\0'; p++) {
         if (*p == '"' || *p == '\\') {
             fputc('\\', f);
+            fputc(*p, f);
+        } else if (*p == '\n') {
+            fputs("\\n", f);
+        } else if (*p == '\r') {
+            fputs("\\r", f);
+        } else if (*p == '\t') {
+            fputs("\\t", f);
+        } else {
+            fputc(*p, f);
         }
-        fputc(*p, f);
     }
     fputc('"', f);
 }
