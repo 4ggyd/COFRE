@@ -64,26 +64,34 @@ Para avaliar o comportamento empírico da função hash e da distribuição dos 
 
 ---
 
-## 2. Persistência (`safe.json`) e Operações Comuns (Etapa 2)
+# 2. Persistência (`safe.json`) e Operações Comuns (Etapa 2)
 
 ### 2.1. Estrutura e Persistência Atômica (`arquivo.c`)
-* **Serialização JSON:** O estado do cofre é armazenado no arquivo `safe.json` como um objeto JSON raiz onde cada chave mapeia para um objeto contendo o booleano `safe`, os campos opcionais `sal` e `nonce` (presentes quando `safe` é `true`) e a string `valor`. O parser suporta escapes JSON (`\"`, `\\`, `\n`, `\r`, `\t`), espaços em branco e caracteres UTF-8.
-* **Gravação Atômica (`.tmp` + `rename`):** Para evitar corrupção de dados caso ocorra falha de escrita ou interrupção durante a gravação, o conteúdo serializado é escrito primeiro em `safe.json.tmp`. Somente após confirmar `fflush` e `fclose` sem erros é executada a chamada atômica `rename()`, substituindo o arquivo anterior de forma íntegra.
-* **Gerenciamento de Arquivo Inexistente e Memória:** Quando `safe.json` ainda não existe no disco (`ENOENT`), `arquivo_carregar` inicializa o dicionário vazio com sucesso sem criar arquivos vazios desnecessários em comandos de leitura ou remoção. Toda a memória alocada durante o *parsing* e gravação é liberada antes do encerramento.
+- **Serialização JSON:** O estado do cofre é armazenado no arquivo `safe.json` como um objeto JSON raiz onde cada chave mapeia para um objeto contendo o booleano `safe`, os campos opcionais `sal` e `nonce` (presentes quando `safe` é `true`) e a string `valor`. O parser suporta escapes JSON (`\"`, `\\`, `\n`, `\r`, `\t`), espaços em branco e caracteres UTF-8.
+- **Gravação Atômica (`.tmp` + `rename`):** Para evitar corrupção de dados caso ocorra falha de escrita ou interrupção durante a gravação, o conteúdo serializado é escrito primeiro em `safe.json.tmp`. Somente após confirmar `fflush` e `fclose` sem erros é executada a chamada atômica `rename()`, substituindo o arquivo anterior de forma íntegra.
+- **Gerenciamento de Arquivo Inexistente e Memória:** Quando `safe.json` ainda não existe no disco (`ENOENT`), `arquivo_carregar` inicializa o dicionário vazio com sucesso sem criar arquivos vazios desnecessários em comandos de leitura ou remoção. Toda a memória alocada durante o *parsing* e gravação é liberada antes do encerramento.
 
 ### 2.2. Operações CRUD e Códigos de Saída (`cofre.c`)
-* **Integração com a Tabela Hash (`Dict`):** Ao iniciar a execução, as entradas lidas de `safe.json` são carregadas no `Dict`, garantindo operações de busca, inserção e remoção em tempo médio $\mathcal{O}(1)$.
-* **Comandos Implementados:**
-  * `--add <chave> <valor>`: Insere uma entrada comum (`safe: false`) na tabela hash e grava o arquivo atualizado. Recusa chaves duplicadas.
-  * `--get <chave>`: Busca a chave na tabela hash e imprime o valor no `stdout`.
-  * `--set <chave> <valor>`: Atualiza o valor de uma chave existente e persiste o novo estado em `safe.json`.
-  * `--remove <chave>`: Remove a chave da tabela hash, libera os recursos associados e regrava o arquivo.
-* **Padronização dos Códigos de Saída:**
-  * `0` (`OK`): Operação concluída com sucesso.
-  * `1` (`ERRO_USO`): Argumentos inválidos na linha de comando ou uso indevido da flag `--safe`.
-  * `2` (`ERRO_CHAVE`): Chave já existente (no `--add`) ou inexistente (no `--get`, `--set` e `--remove`).
-  * `3` (`ERRO_SENHA`): Falha na leitura da senha, senha incorreta ou falha na verificação de integridade.
-  * `4` (`ERRO_ARQUIVO`): Arquivo `safe.json` malformado ou erro de alocação/E/S.
+- **Integração com a Tabela Hash (`Dict`):** Ao iniciar a execução, as entradas lidas de `safe.json` são carregadas no `Dict`, garantindo operações de busca, inserção e remoção em tempo médio $\mathcal{O}(1)$.
+- **Comandos Implementados:**
+  - `--add <chave> <valor>`: Insere uma entrada comum (`safe: false`) na tabela hash e grava o arquivo atualizado. Recusa chaves duplicadas.
+  - `--get <chave>`: Busca a chave na tabela hash e imprime o valor no `stdout`.
+  - `--set <chave> <valor>`: Atualiza o valor de uma chave existente e persiste o novo estado em `safe.json`.
+  - `--remove <chave>`: Remove a chave da tabela hash, libera os recursos associados e regrava o arquivo.
+- **Padronização dos Códigos de Saída:**
+  - `0` (`OK`): Operação concluída com sucesso.
+  - `1` (`ERRO_USO`): Argumentos inválidos na linha de comando ou uso indevido da flag `--safe`.
+  - `2` (`ERRO_CHAVE`): Chave já existente (no `--add`) ou inexistente (no `--get`, `--set` e `--remove`).
+  - `3` (`ERRO_SENHA`): Falha na leitura da senha, senha incorreta ou falha na verificação de integridade.
+  - `4` (`ERRO_ARQUIVO`): Arquivo `safe.json` malformado ou erro de alocação/E/S.
+
+### 2.3. Testes de Validação
+- **Execução Automatizada da Etapa (`make etapa2`):** Compila o projeto sem avisos com `-Wall -Wextra -std=c11` e executa `testes/etapa2.sh` em pastas temporárias, comparando a saída padrão e os códigos de saída (`0`, `1`, `2`, `4`) com os arquivos de referência em `testes/esperadas/`.
+- **Cenários Cobertos:**
+  - Comportamento inicial quando `safe.json` não existe, leitura de entradas comuns e suporte a caracteres UTF-8 e sequências de escape JSON.
+  - Fluxo completo de `--add`, `--get`, `--set` e `--remove` com persistência atômica via `safe.json.tmp` e `rename()`.
+  - Casos de erro como chave duplicada (`ERRO_CHAVE`), chave ausente (`ERRO_CHAVE`), argumentos inválidos (`ERRO_USO`) e JSON malformado (`ERRO_ARQUIVO`).
+- **Validação com Sanitizadores (`make testes SAN=1`):** Executa todas as etapas com sanitizadores de memória ativos, concluindo com `todas as etapas passaram`, sem erros de memória ou vazamentos.
 
 ---
 
