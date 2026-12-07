@@ -49,3 +49,152 @@ Abaixo apresentamos a análise assintótica de tempo (caso médio/esperado e pio
 | `dict_percorrer(d, ...)` | $\mathcal{O}(n + m)$ | $\mathcal{O}(n + m)$ | $\mathcal{O}(1)$ | Visita cada par chamando a função de *callback*. |
 
 ---
+
+# 3. Entradas seguras (senha, Argon2id e XChaCha20-Poly1305) (Etapa 3)
+ 
+## Decisões da etapa
+ 
+| Ponto | Escolha | Motivo |
+|---|---|---|
+| Derivação da chave | Argon2id, 19456 blocos de 1 KiB, 2 passadas, 1 faixa, saída de 32 bytes | Parâmetros do enunciado. Exigem 19 MiB por tentativa, o que encarece testar muitas senhas em paralelo. |
+| Cifra | XChaCha20-Poly1305 (`crypto_aead_lock`), tag de 16 bytes | Autentica além de cifrar: senha errada e arquivo mexido falham do mesmo jeito. O nonce de 24 bytes pode ser sorteado sem risco prático de repetição. |
+| Dado associado | O nome da chave do cofre | Entra na tag sem ser cifrado. Renomear a entrada no arquivo (`banco` para `banca`) faz a decifragem falhar. |
+| Formato | `valor` = cifrado seguido da tag, em hexadecimal minúsculo; sal de 32 dígitos, nonce de 48 | Formato do enunciado: o `valor` tem 2 × (tamanho do texto + 16) dígitos. |
+| Sal e nonce | Novos a cada cifragem, inclusive no `--set` | Mesma senha em duas entradas, ou na mesma entrada trocada, dá chaves e cifrados diferentes. |
+| Senha | Lida da entrada padrão, sem eco no terminal, nunca em `argv` | `argv` aparece em `ps` e no histórico do shell. |
+| Falhas | Tag não confere: código 3, nada na saída padrão, nada gravado. Campos mal formados (hex inválido, tamanhos errados): código 4 | O enunciado reserva o 4 para arquivo fora do formato. |
+ 
+## 3.1 Custo das operações com entradas seguras
+ 
+Notação: `n` entradas no cofre, `F` bytes do arquivo (cresce com `n`), `v`
+bytes do valor e `A` o custo de uma derivação Argon2id, que é Θ(m · t) com
+m = 19456 blocos e t = 2 passadas (da ordem de 38 912 blocos de 1 KiB
+processados). `A` não
+depende de `n` nem de `v`: é uma constante, mas grande.
+ 
+| Função | Custo | Medido (Makefile, sem `-O`) | Medido (`-O2`) |
+|---|---|---|---|
+| `segredo_ler_senha` | O(L), L ≤ 255 | desprezível | desprezível |
+| `segredo_entrada_valida` | O(v) | desprezível | desprezível |
+| `segredo_cifrar` | A + O(v) | 202 ms | 28 ms |
+| `segredo_decifrar` | A + O(v), com a senha certa ou errada | 205 ms (errada: 244 ms) | 36 ms (errada: 30 ms) |
+ 
+A parte que depende de `v` é pequena: cifrar 1 MB custou cerca de 60 ms a mais
+do que 25 bytes (sem `-O`). Uma senha errada custa a mesma derivação de uma
+certa, porque a tag só é conferida depois dela.
+ 
+Operações do `cofre`, supondo busca e inserção em O(1) esperado na tabela do
+grupo (carregar e gravar o arquivo inteiro contam):
+ 
+| Operação | Custo | Medido (processo inteiro) |
+|---|---|---|
+| `--get` comum | O(F) | 1 ms |
+| `--get` seguro | O(F) + A + O(v) | 223 ms |
+| `--get` seguro, senha errada | O(F) + A, nada gravado | 218 ms |
+| `--add` comum, `--set` comum | O(F) | 3 ms (`--set`) |
+| `--add --safe` | O(F) + A + O(v) | 218 ms |
+| `--add` (também `--safe`) de chave que já existe | O(F), sem pedir senha | 3 ms |
+| `--set` seguro | O(F) + **2A** + O(v) | 483 ms |
+| `--remove` seguro | O(F) + A | 260 ms |
+ 
+O `--set` seguro paga duas derivações. A primeira decifra o valor antigo e
+confere a senha. A segunda cifra o valor novo com um sal novo, que dá uma chave
+nova. Não há como reaproveitar a primeira, porque o enunciado exige sal novo a
+cada cifragem. Com o arquivo pequeno, o tempo percebido é quase só o Argon2.
+ 
+Como medimos: média de 20 chamadas de `segredo_cifrar` e `segredo_decifrar` num
+programa de teste, e média de 5 execuções do `cofre` por operação, num arquivo de
+2 entradas. Tudo num contêiner Linux com 2 núcleos; os números variam de
+máquina para máquina, e o `Makefile` não usa `-O`, o que explica a diferença
+de 6 a 7 vezes para `-O2`. Pico de memória de uma cifragem: 20 712 KiB
+contra 1 908 KiB antes, ou seja, +18,4 MiB, que é a área de 19 MiB do Argon2.
+ 
+## 3.2 De onde vêm os bytes aleatórios e como a senha é protegida
+ 
+**Bytes aleatórios.** O sal (16 bytes) e o nonce (24 bytes) vêm de
+`getrandom(2)`, o gerador criptográfico do kernel. O código repete a chamada
+se ela devolver menos bytes que o pedido e trata qualquer erro como falha:
+`segredo_cifrar` devolve -1 e não altera a entrada, em vez de seguir com sal
+ou nonce zerado. Não usamos `rand()`: com `srand(time(NULL))` o sal e o nonce
+seriam previsíveis por quem soubesse a hora da gravação. Há uma proteção em
+dobro: a chave depende do sal, então mesmo uma repetição improvável de nonce
+não repetiria o par (chave, nonce) do XChaCha20.
+ 
+**A senha na memória.**
+ 
+- Ela é lida de `stdin` para um buffer de `SEGREDO_MAX_SENHA` (256) bytes em
+  `main`, com o eco desligado por `termios` quando `stdin` é o terminal.
+- Nunca vai para o arquivo, para a tela, para `argv` ou para uma mensagem de
+  erro, e não é guardada entre execuções.
+- Passam por `crypto_wipe` antes de sair do escopo: o buffer da senha, a chave
+  derivada de 32 bytes, a área de trabalho de 19 MiB do Argon2 (ela contém
+  dados misturados com a senha) e o texto decifrado depois de impresso. Usamos
+  `crypto_wipe` e não `memset` porque o Monocypher escreve por um ponteiro
+  `volatile`, e o compilador não pode descartar a escrita como "código morto".
+ 
+**Limites que não resolvemos.**
+ 
+- O buffer interno do `stdio` para `stdin` pode guardar uma cópia da linha
+  digitada até o fim do processo; o nosso `crypto_wipe` não alcança essa cópia.
+- A memória pode ir para o disco (swap) ou para um arquivo de núcleo: não usamos
+  `mlock`.
+- No `--add --safe`, o valor secreto é passado como argumento, como o enunciado
+  define, e fica visível em `ps` e no histórico do shell. A senha, não.
+- Senhas com mais de 255 bytes são truncadas, sempre do mesmo jeito.
+ 
+## 3.3 O que o `safe.json` revela a quem o abre sem a senha
+ 
+Ficam à mostra:
+ 
+- **Os nomes de todas as chaves**, seguras ou não. Eles indicam em que serviços
+  a pessoa tem conta.
+- **Quais entradas são seguras** (o campo `safe`).
+- **O tamanho exato de cada segredo.** Com `d` dígitos em `valor`, o texto tem
+  `d / 2 - 16` bytes. No exemplo do enunciado, `chave1` tem 46 dígitos, logo
+  7 bytes, e `segredo` tem 7 letras.
+- **O número de entradas.**
+- O sal e o nonce, que são públicos por natureza e não ajudam um atacante.
+ 
+O conteúdo dos segredos não aparece, e o que protege contra descobri-lo é a
+senha escolhida. Um atacante com o arquivo testa senhas offline, sem limite
+de tentativas, e cada tentativa custa um Argon2 (cerca de 30 ms com `-O2`, em um
+núcleo). Uma lista de 1 milhão de senhas comuns leva cerca de 8 horas num núcleo
+(1 000 000 × 28 ms); uma senha aleatória de 12 caracteres é inviável. Quem usa
+a senha `abc` do exemplo não ganha quase nada do Argon2.
+ 
+**Isso é aceitável?** Para um cofre pessoal num disco protegido, sim: os nomes
+e os tamanhos são pouco sensíveis, e é o preço de ter entradas comuns e seguras
+no mesmo arquivo e de procurar uma chave sem pedir senha. Não seria aceitável se
+a lista de serviços fosse sensível ou se o arquivo ficasse num lugar não
+confiável, como um armazenamento na nuvem.
+ 
+**O que mudaria para esconder:**
+ 
+- **O tamanho:** completar o texto até um múltiplo fixo (por exemplo 64 bytes)
+  antes de cifrar, gravando o tamanho verdadeiro dentro do cifrado. O arquivo
+  cresce e o atacante só vê a faixa de tamanho.
+- **Os nomes, o número de entradas e o campo `safe`:** cifrar o arquivo inteiro
+  como um bloco só, com uma senha mestra. Custa a senha por entrada e o acesso
+  às entradas comuns sem senha: toda operação passaria a pagar um Argon2.
+- **O número de entradas, em parte:** acrescentar entradas falsas.
+ 
+Nenhuma dessas mudanças cabe no formato fixo do enunciado e dos testes
+(`safe`, `sal`, `nonce`, `valor` por entrada), por isso apenas documentamos o
+que vaza.
+ 
+## 3.4 Quem conduziu a etapa
+ 
+Ana conduziu a etapa 3: `segredo.c`, `segredo.h` e o tratamento de entradas
+seguras em `cofre.c`.
+ 
+## Verificação
+ 
+`segredo.c` foi testado isolado, sem o resto do programa, com
+`-fsanitize=address,undefined` e sem avisos em `-Wall -Wextra -std=c11` (e em
+`-O2`). São 45 verificações: o exemplo do enunciado (`chave1` abre com a senha
+`abc` e dá `segredo`; `abd` é recusada), a ida e volta, sal, nonce e cifrado
+diferentes a cada cifragem, valor vazio, valor de 5000 bytes, nome de chave
+alterado, cada campo adulterado (valor, tag, sal, nonce), hex em maiúsculas, de
+tamanho ímpar, menor que a tag ou com caractere fora de `0-9a-f`, e a leitura
+da senha com espaços, sem quebra de linha final, vazia, no fim da entrada e com
+buffer pequeno.
