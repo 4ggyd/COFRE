@@ -1,13 +1,3 @@
-/* cofre.c: o programa (etapas 2 e 3).
- *
- *   ./cofre --get CHAVE
- *   ./cofre --add [--safe] CHAVE VALOR
- *   ./cofre --set CHAVE VALOR
- *   ./cofre --remove CHAVE
- *
- * Na saída padrão, só a resposta: o valor no --get, a chave nos outros.
- * O "senha: " e as mensagens de erro vão para a saída de erro.
- */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,11 +10,11 @@
 #define ARQUIVO "safe.json"
 
 enum {
-    OK           = 0,   /* deu certo                                  */
-    ERRO_USO     = 1,   /* operação desconhecida, argumentos errados  */
-    ERRO_CHAVE   = 2,   /* --add de chave que existe; demais, ausente */
-    ERRO_SENHA   = 3,   /* senha incorreta ou entrada adulterada      */
-    ERRO_ARQUIVO = 4    /* safe.json fora do formato                  */
+    OK           = 0,
+    ERRO_USO     = 1,
+    ERRO_CHAVE   = 2,
+    ERRO_SENHA   = 3,
+    ERRO_ARQUIVO = 4
 };
 
 /* Pede a senha (stdin) e decifra a entrada segura. Devolve o texto em
