@@ -95,12 +95,56 @@ Para avaliar o comportamento empírico da função hash e da distribuição dos 
 
 ---
 
-## 3. Segurança e Criptografia de Entradas Protegidas (Etapa 3)
+## 3. Segurança, Criptografia e Análise do Cofre (Etapa 3)
 
-### 3.1. Leitura Segura de Senha (`segredo_ler_senha`)
-* **Supressão de Eco no Terminal:** Quando `stdin` está associado a um terminal interativo (`isatty(STDIN_FILENO)`), a função salva os atributos atuais via `tcgetattr`, desativa a flag `ECHO` com `tcsetattr(..., TCSAFLUSH, ...)` antes de ler a linha e restaura o estado original imediatamente após a leitura. Quando a entrada vem redirecionada por *pipe* (como nos testes automatizados), a senha é lida diretamente sem tentar alterar atributos de terminal.
+### 3.1. Bytes Aleatórios, Derivação de Chave e Proteção da Senha na Memória (`segredo.c`)
+* **Origem dos Bytes Aleatórios (`getrandom`):** Para cada operação de cifragem (`--add --safe` e `--set` em entradas protegidas), geramos um **sal de 16 bytes** e um **nonce de 24 bytes** utilizando a chamada de sistema `getrandom()` do kernel Linux (`<sys/random.h>`), em laço até preencher todos os bytes solicitados. Não utilizamos geradores pseudoaleatórios comuns como `rand()`, garantindo entropia criptográfica e unicidade a cada gravação.
+* **Leitura Sem Eco no Terminal (`segredo_ler_senha`):** Quando a entrada padrão é um terminal interativo (`isatty(STDIN_FILENO)`), salvamos a configuração via `tcgetattr`, desativamos a flag `ECHO` com `tcsetattr(..., TCSAFLUSH, ...)` durante a digitação e restauramos o estado original logo após a leitura. Em entradas redirecionadas por *pipe*, a senha é lida diretamente sem alterar atributos de terminal.
+* **Derivação de Chave e Cifra Autenticada:**
+  * **Argon2id (`crypto_argon2`):** Combina a senha e o sal de 16 bytes usando `CRYPTO_ARGON2_ID`, `nb_blocks = 19456` (19 MiB alocados no *heap*), `nb_passes = 2` e `nb_lanes = 1`, derivando uma chave de 32 bytes resistente a força bruta.
+  * **XChaCha20-Poly1305 (`crypto_aead_lock` / `crypto_aead_unlock`):** Cifra o segredo com a chave derivada e o nonce de 24 bytes, vinculando o **nome da chave no cofre** como dado associado (AD) na tag MAC de 16 bytes. Isso impede que um bloco cifrado seja movido para outra chave no `safe.json` sem invalidar a autenticação.
+* **Proteção da Senha e Segredos na Memória (`crypto_wipe`):**
+  * A senha nunca é gravada em arquivo, exibida em `stdout`/`stderr` ou registrada em logs.
+  * Todos os buffers que armazenam dados sensíveis em texto claro — o vetor `senha` na pilha (`cofre.c`), a `chave` derivada de 32 bytes (`segredo.c`) e o texto decifrado `claro` no *heap* antes do `free()` — são explicitamente zerados com `crypto_wipe()`, evitando que o compilador otimize a limpeza e impedindo vazamento de segredos residuais na RAM.
 
-### 3.2. Derivação de Chave e Cifra Autenticada (`segredo.c`)
-Para proteger entradas criadas com `--add --safe <chave> <valor>`, utilizamos a biblioteca **Monocypher**:
-* **Geração de Entropia (`getrandom`):** Para cada operação de cifragem, são gerados bytes aleatórios criptograficamente seguros diretamente do kernel Linux via `getrandom()` para o **sal** (16 bytes) e para o **nonce** (24 bytes), garantindo que valores iguais cifrados com a mesma senha produzam textos cifrados completamente distintos.
-* **Derivação de Chave (Argon2id):** A senha fornecida pelo usuário e o sal de 16 bytes são processados com `crypto_argon2` configurado com `CRYPTO_ARGON2_ID`, `nb_blocks = 19456` (19 MiB), `nb_passes = 2` e `nb_lanes = 1`, derivando uma chave simétrica de 32 bytes resistente a ataques de força bruta por GPU/ASIC.
+---
+
+### 3.2. Custo Assintótico das Operações do `cofre` (Incluindo Arquivo Completo)
+Como o `cofre` é um utilitário de linha de comando sem estado persistente em memória entre execuções, toda invocação carrega o `safe.json` inteiro para o `Dict` ($\mathcal{O}(n)$) e, nas operações de escrita, serializa toda a tabela de volta para o disco ($\mathcal{O}(n + m)$), onde $n$ é o número de entradas, $m$ é a capacidade da tabela hash e $C_{\text{KDF}}$ representa o custo fixo do Argon2id (19 MiB e 2 passagens):
+
+| Operação | Leitura (`arquivo_carregar`) | Operação no `Dict` | Criptografia (`segredo.c`) | Gravação (`arquivo_salvar`) | Custo Total (Caso Esperado / Pior Caso) |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `--get <chave>` (comum) | $\mathcal{O}(n)$ | $\mathcal{O}(1)$ / $\mathcal{O}(n)$ | — | — | $\mathcal{O}(n)$ / $\mathcal{O}(n)$ |
+| `--get <chave>` (`safe`) | $\mathcal{O}(n)$ | $\mathcal{O}(1)$ / $\mathcal{O}(n)$ | $\mathcal{O}(C_{\text{KDF}})$ | — | $\mathcal{O}(n + C_{\text{KDF}})$ |
+| `--add <chave> <val>` | $\mathcal{O}(n)$ | $\mathcal{O}(1)$ amort. / $\mathcal{O}(n)$ | — | $\mathcal{O}(n + m)$ | $\mathcal{O}(n + m)$ |
+| `--add --safe <chave> <val>` | $\mathcal{O}(n)$ | $\mathcal{O}(1)$ amort. / $\mathcal{O}(n)$ | $\mathcal{O}(C_{\text{KDF}})$ | $\mathcal{O}(n + m)$ | $\mathcal{O}(n + m + C_{\text{KDF}})$ |
+| `--set <chave> <val>` (comum) | $\mathcal{O}(n)$ | $\mathcal{O}(1)$ / $\mathcal{O}(n)$ | — | $\mathcal{O}(n + m)$ | $\mathcal{O}(n + m)$ |
+| `--set <chave> <val>` (`safe`) | $\mathcal{O}(n)$ | $\mathcal{O}(1)$ / $\mathcal{O}(n)$ | $2 \times \mathcal{O}(C_{\text{KDF}})$ | $\mathcal{O}(n + m)$ | $\mathcal{O}(n + m + C_{\text{KDF}})$ |
+| `--remove <chave>` (comum) | $\mathcal{O}(n)$ | $\mathcal{O}(1)$ / $\mathcal{O}(n)$ | — | $\mathcal{O}(n + m)$ | $\mathcal{O}(n + m)$ |
+| `--remove <chave>` (`safe`) | $\mathcal{O}(n)$ | $\mathcal{O}(1)$ / $\mathcal{O}(n)$ | $\mathcal{O}(C_{\text{KDF}})$ | $\mathcal{O}(n + m)$ | $\mathcal{O}(n + m + C_{\text{KDF}})$ |
+
+*(Nota: No `--set` de uma entrada segura, o `cofre` executa uma derivação para validar a senha atual via `segredo_decifrar` e uma segunda derivação com um novo sal para cifrar o novo valor via `segredo_cifrar`).*
+
+---
+
+### 3.3. O que o `safe.json` Revela sem a Senha e Como Esconder
+Mesmo sem conhecer a senha mestra, qualquer pessoa que abra o arquivo `safe.json` consegue observar:
+1. **Todos os nomes das chaves:** As chaves (ex.: `"github"`, `"banco"`) ficam armazenadas em texto claro como propriedades do JSON, pois também atuam como dado associado (AD) na verificação AEAD.
+2. **Quais entradas são protegidas e a quantidade de registros:** O campo `"safe": true/false` expõe quais segredos estão cifrados e quantas contas existem no cofre.
+3. **O tamanho exato de cada valor protegido:** O algoritmo XChaCha20 é uma cifra de fluxo (*stream cipher*) que não aplica preenchimento (*padding*), gerando um texto cifrado com exatamente o mesmo número de bytes do texto original, somado à tag Poly1305 de 16 bytes. Como o campo `"valor"` é gravado em hexadecimal (2 caracteres por byte), o comprimento exato do segredo original pode ser calculado diretamente por:
+   $$\text{tamanho\_claro} = \frac{\text{strlen}(\text{valor\_hex})}{2} - 16$$
+4. **Parâmetros públicos da cifra:** O `sal` (32 caracteres hex = 16 bytes) e o `nonce` (48 caracteres hex = 24 bytes) ficam visíveis.
+
+**O que mudaria na arquitetura para esconder essas informações:**
+* **Ocultar chaves e metadados:** Envolver todo o conteúdo do cofre em um único objeto JSON serializado e cifrá-lo integralmente como um bloco único usando uma senha mestra global (ou substituir as chaves por um HMAC derivado com chave mestra), eliminando a exposição dos nomes dos serviços.
+* **Ocultar o tamanho real dos valores:** Aplicar preenchimento (*padding*) determinístico antes da cifragem (por exemplo, arredondando todos os textos em claro para blocos fixos de 64 ou 256 bytes via esquema ISO/IEC 7816-4), fazendo com que senhas curtas e longas gerem strings hexadecimais de mesmo comprimento.
+* **Ocultar o número de entradas:** Inserir registros fictícios (*dummy entries*) cifrados até atingir uma capacidade mínima fixa no arquivo.
+
+---
+
+### 3.4. Divisão de Tarefas e Revisão do Grupo
+O desenvolvimento foi dividido entre os três integrantes de forma modular, permitindo trabalho paralelo após a definição da interface do dicionário:
+* **Etapa 1 (`dict.c`):** Conduzida por **Igor Gabriel Da Silva Farache**, responsável pela implementação da tabela hash com encadeamento separado, função `djb2`, redimensionamento dinâmico e experimentos de distribuição.
+* **Etapa 2 (`arquivo.c` e base do `cofre.c`):** Conduzida por **Amanda Gabrielly Duarte Silva**, responsável pelo *parser* JSON manual, suporte a UTF-8/escapes, persistência atômica (`safe.json.tmp` + `rename`) e operações CRUD comuns.
+* **Etapa 3 (`segredo.c` e integração final em `cofre.c`):** Conduzida por **Ana Clara Lima Da Silva**, responsável pela leitura segura de senha sem eco, geração de aleatórios via `getrandom`, derivação Argon2id, cifra autenticada XChaCha20-Poly1305 e higienização de memória com `crypto_wipe`.
+* **Revisão Cruzada e Validação:** Todos os integrantes revisaram os módulos uns dos outros, executando a compilação estrita (`-Wall -Wextra -std=c11`), a suíte automatizada (`make testes`) e a validação de memória com sanitizadores (`SAN=1`) antes da consolidação final do `RELATORIO.md`.
